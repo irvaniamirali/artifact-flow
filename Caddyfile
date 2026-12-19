@@ -1,5 +1,5 @@
-docker.localhost {
+docker.local {
     tls internal
 
-    reverse_proxy nexus:8082
+    reverse_proxy nexus:{env.DOCKER_HTTP_PORT}
 }

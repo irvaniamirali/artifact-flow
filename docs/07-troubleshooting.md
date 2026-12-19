@@ -40,38 +40,33 @@ After accepting the EULA, the Docker endpoint became available.
 
 ---
 
-## Docker Returns 401 Unauthorized
+## Docker Pull Returns 401 Unauthorized
 
 ### Symptom
 
-The registry returned:
+An anonymous `docker pull` receives:
 
 ```text
 HTTP/1.1 401 Unauthorized
 ```
 
-### Cause
+### Checks
 
-The Docker Registry endpoint requires authentication.
+Docker proxy provisioning sets the repository's `docker.forceBasicAuth` property to `false` and verifies it through the repository GET endpoint. If pulls still fail:
 
-### Solution
+* Confirm Global Anonymous Access is enabled in Nexus.
+* Confirm the Docker Bearer Token Realm (`DockerToken`) is active.
+* Confirm the anonymous user's role has a read privilege for the Docker repository, such as `nx-repository-view-*-*-read`.
+* Re-run `./scripts/docker.sh`; it repairs the repository-level anonymous-pull setting without resetting unrelated Docker configuration.
 
-Authenticate with Nexus:
+If Docker previously saved credentials for the registry, remove them and retry anonymously:
 
 ```bash
-docker login localhost:8082
+docker logout docker.local
+docker pull docker.local/library/alpine:latest
 ```
 
-Example:
-
-```text
-Username: admin
-Password: ********
-
-Login Succeeded
-```
-
-A raw `curl` request without credentials may still return `401 Unauthorized`. This is expected.
+`docker logout` is only necessary when credentials are already stored; it is not required for anonymous pulls. Do not use `docker login` as a workaround for missing anonymous permissions unless you intentionally want authenticated access.
 
 ---
 
@@ -221,12 +216,12 @@ Inside a container, `localhost` refers to the container itself.
 
 ---
 
-## `docker.localhost` Does Not Resolve
+## `docker.local` Does Not Resolve
 
 Check:
 
 ```bash
-dscacheutil -q host -a name docker.localhost
+dscacheutil -q host -a name docker.local
 ```
 
 The expected address is:
@@ -259,14 +254,11 @@ but Caddy is the public entry point.
 
 The intended flow is:
 
-```text
-Host
-  ↓
-docker.localhost:443
-  ↓
-Caddy
-  ↓
-nexus:8082
+```mermaid
+flowchart TD
+    Host["Host"] --> DockerEndpoint["docker.local:443"]
+    DockerEndpoint --> Caddy["Caddy"]
+    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["nexus"]
 ```
 
 Do not expose `8082:8082` on the host unless direct Nexus access is specifically required for debugging.
@@ -277,18 +269,13 @@ Do not expose `8082:8082` on the host unless direct Nexus access is specifically
 
 When troubleshooting, test the layers independently:
 
-```text
-1. Nexus
-   ↓
-2. Docker Proxy
-   ↓
-3. Caddy
-   ↓
-4. docker.localhost
-   ↓
-5. Docker Client
-   ↓
-6. Docker Mirror
+```mermaid
+flowchart TD
+    Nexus["1. Nexus"] --> DockerProxy["2. Docker Proxy"]
+    DockerProxy --> Caddy["3. Caddy"]
+    Caddy --> DockerHost["4. docker.local"]
+    DockerHost --> DockerClient["5. Docker Client"]
+    DockerClient --> DockerMirror["6. Docker Mirror"]
 ```
 
 Do not debug all layers simultaneously.

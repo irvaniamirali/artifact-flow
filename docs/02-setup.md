@@ -6,10 +6,9 @@ The project requires:
 
 * Docker Engine or Docker Desktop
 * Git
+* Python 3 (standard library only) to run repository provisioning scripts
 
-The stack is designed to run on any platform supported by the Docker images used by the project.
-
-No host-specific runtime dependencies are required.
+The stack is designed to run on any platform supported by the Docker images used by the project. Python has no third-party package requirements.
 
 ## Clone the Repository
 
@@ -23,7 +22,7 @@ cd docker-registry-cache
 The registry is exposed locally through:
 
 ```text
-docker.localhost
+docker.local
 ```
 
 Run the setup script:
@@ -35,7 +34,7 @@ Run the setup script:
 The script configures the local hostname:
 
 ```text
-127.0.0.1 docker.localhost
+127.0.0.1 docker.local
 ```
 
 in the system hosts file if the entry does not already exist.
@@ -99,29 +98,21 @@ The Docker Registry endpoint is intentionally not exposed directly on the host.
 Docker clients access the registry through:
 
 ```text
-https://docker.localhost
+https://docker.local
 ```
 
 The final request flow is:
 
-```text
-Docker Client
-     │
-     ▼
-docker.localhost
-     │
-     ▼
-   Caddy
-     │
-     ▼
-   Nexus
-     │
-     ▼
-docker-proxy
-     │
-     ▼
- Docker Hub
+```mermaid
+flowchart TD
+    DockerClient["Docker Client"] -->|"HTTPS"| DockerHost["docker.local"]
+    DockerHost --> Caddy["Caddy"]
+    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["Nexus"]
+    Nexus --> DockerProxy["docker-proxy"]
+    DockerProxy --> DockerHub["Docker Hub"]
 ```
+
+Use the ecosystem-specific scripts to provision repositories after Nexus startup and onboarding. See the [repository documentation index](repositories/README.md) for commands and client configuration.
 
 ## Persistent Data
 

@@ -27,10 +27,10 @@ localhost:8081
 The Docker repository connector uses:
 
 ```text
-8082
+8082 (default)
 ```
 
-but this port is only consumed internally by Caddy in the final architecture.
+The port is configurable as `DOCKER_HTTP_PORT`; Caddy forwards requests to the configured value. The connector is not exposed on the host by the default Compose configuration.
 
 ## Persistent Storage
 
@@ -58,7 +58,9 @@ After the first startup:
 2. Complete the onboarding process.
 3. Accept the End User License Agreement.
 4. Configure the administrator account.
-5. Create a Docker proxy repository.
+5. Copy `.env.example` to `.env`, configure Nexus credentials, and run the relevant repository provisioning script.
+
+The scripts create only their selected repository. Alternatively, repositories can be created through the Nexus UI; see the [repository guides](repositories/README.md) for the corresponding format and client details.
 
 ## EULA Requirement
 
@@ -91,3 +93,7 @@ AVAILABLE
 ```
 
 The repository status should be checked before troubleshooting Docker client errors.
+
+## Anonymous Docker Pull Prerequisites
+
+Docker repository provisioning enables anonymous pulls separately for each managed Docker repository. This does not change Nexus-wide security settings. For anonymous Docker pulls, also enable Global Anonymous Access, activate the Docker Bearer Token Realm, and grant the configured anonymous user a read privilege for the Docker repository. The provisioner reports missing or unverifiable prerequisites but never modifies global settings.

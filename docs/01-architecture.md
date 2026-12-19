@@ -1,108 +1,59 @@
-# Architecture
+# Project Architecture
 
 ## Overview
 
-This project provides a minimal local Docker registry cache.
+This project runs Sonatype Nexus Repository with Caddy as the public Docker endpoint and provides shared automation for Docker, PyPI, npm, Helm, Ubuntu APT, and Debian APT proxy repositories.
 
-Instead of pulling images directly from Docker Hub every time, Docker communicates with a local Nexus Docker proxy repository.
+For Docker, clients connect through Caddy to the Nexus Docker connector. Nexus proxies upstream registries and caches downloaded artifacts. Other ecosystems connect directly to their respective Nexus repository URLs.
 
-Caddy provides a clean local hostname and HTTPS endpoint.
-
-```text
-                         Internet
-                            │
-                            ▼
-                       Docker Hub
-                            ▲
-                            │
-                       Cache Miss
-                            │
-                            ▼
-┌──────────────────────────────────────────────┐
-│                  Local Host                  │
-│                                              │
-│  Docker Client                               │
-│       │                                      │
-│       │ HTTPS                                │
-│       ▼                                      │
-│  docker.localhost                            │
-│       │                                      │
-│       ▼                                      │
-│     Caddy                                    │
-│       │                                      │
-│       │ HTTP                                 │
-│       ▼                                      │
-│     Nexus                                    │
-│       │                                      │
-│       ▼                                      │
-│  docker-proxy                                │
-│       │                                      │
-│       ▼                                      │
-│  Local Cache                                 │
-└──────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph LocalHost["Local Host"]
+        DockerClient["Docker Client"] -->|"HTTPS"| DockerHost["docker.local"]
+        DockerHost --> Caddy["Caddy"]
+        Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["Nexus"]
+        Nexus --> DockerProxy["docker-proxy"]
+        DockerProxy --> LocalCache["Local Cache"]
+    end
+    Nexus -->|"Cache miss"| DockerHub["Docker Hub"]
+    DockerHub -->|"Upstream content"| Nexus
 ```
 
 ## Request Flow
 
 On the first pull:
 
-```text
-Docker
-  │
-  ▼
-Caddy
-  │
-  ▼
-Nexus
-  │
-  ▼
-Docker Hub
-  │
-  ▼
-Nexus Cache
-  │
-  ▼
-Docker
+```mermaid
+flowchart TD
+    Docker["Docker"] --> Caddy["Caddy"]
+    Caddy --> Nexus["Nexus"]
+    Nexus --> DockerHub["Docker Hub"]
+    DockerHub --> NexusCache["Nexus Cache"]
+    NexusCache --> Docker
 ```
 
 On subsequent pulls:
 
-```text
-Docker
-  │
-  ▼
-Caddy
-  │
-  ▼
-Nexus
-  │
-  ▼
-Local Cache
-  │
-  ▼
-Docker
+```mermaid
+flowchart TD
+    Docker["Docker"] --> Caddy["Caddy"]
+    Caddy --> Nexus["Nexus"]
+    Nexus --> LocalCache["Local Cache"]
+    LocalCache --> Docker
 ```
 
 ## Why Nexus?
 
-Nexus already provides Docker proxy repository functionality, including:
+Nexus provides proxy repositories, artifact caching, persistent storage, registry APIs, and repository management across the supported formats.
 
-* Remote registry proxying
-* Artifact caching
-* Persistent storage
-* Docker Registry API support
-* Repository management
-
-Using Nexus avoids running a separate Docker Registry cache service.
-
-## Why Caddy?
+## Docker Request Flow and Caddy
 
 Nexus exposes its Docker connector on an internal port.
 
 Using:
 
 ```text
-docker.localhost:8082
+docker.local:8082
 ```
 
 would expose an implementation detail in every Docker command.
@@ -110,10 +61,31 @@ would expose an implementation detail in every Docker command.
 Caddy removes the port from the public endpoint:
 
 ```text
-https://docker.localhost
+https://docker.local
 ```
 
 Caddy also provides local HTTPS using its internal CA.
+
+The Docker connector is a Nexus repository setting. Caddy is a separate reverse proxy and does not create or configure that connector. The configured connector port is forwarded by Caddy and remains inside the Docker network.
+
+## Provisioner Architecture
+
+The ecosystem scripts are thin entry points to a shared Python standard-library provisioner:
+
+```mermaid
+flowchart TD
+    EntryPoint["scripts/&lt;ecosystem&gt;.sh"] --> Provisioner["src/provisioner/provisioner.py"]
+    Provisioner --> Config["src/provisioner/config.py"]
+    Config --> Client["src/provisioner/client.py"]
+    Client --> Repository["src/provisioner/repositories/&lt;format&gt;.py"]
+    Repository --> NexusAPI["Sonatype Nexus REST API"]
+```
+
+Each script selects only one ecosystem. The provisioner loads centralized configuration, checks the repository's existing format and type, and compares its configuration with the desired settings. It creates a missing repository, reports drift without changing an existing repository, or updates it only when `NEXUS_UPDATE_EXISTING=true`.
+
+HTTP Basic authentication is used for Nexus API access. Credentials are not included in logs or drift summaries.
+
+Repository-specific provisioning and client details are in the [repository documentation index](repositories/README.md).
 
 ## Minimalism
 

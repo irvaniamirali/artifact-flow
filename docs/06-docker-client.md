@@ -2,41 +2,38 @@
 
 ## Direct Nexus Test
 
-Before introducing Caddy, the Docker client was tested directly against Nexus:
-
-```bash
-docker login localhost:8082
-```
-
-Then:
+When the Nexus connector is explicitly exposed on the host for testing, the Docker client can connect directly:
 
 ```bash
 docker pull localhost:8082/alpine:latest
 ```
 
-This successfully downloaded the image.
+The default Compose file does not publish the connector port on the host; the normal client endpoint is Caddy.
 
 ## Hostname Test
 
 The final endpoint is:
 
 ```text
-https://docker.localhost
+https://docker.local
 ```
 
 Therefore the expected Docker command becomes:
 
 ```bash
-docker login docker.localhost
+docker pull docker.local/library/alpine:latest
 ```
 
-and:
+The Docker proxy is provisioned for anonymous pulls, so no Docker username or password is required for pulls. This applies to Docker image pulls only, not every Nexus format or operation.
+
+If Docker already has credentials saved for this registry, remove them before testing the anonymous path:
 
 ```bash
-docker pull docker.localhost/alpine:latest
+docker logout docker.local
+docker pull docker.local/library/alpine:latest
 ```
 
-No repository port is required in the client-facing command.
+Logging out is only necessary when credentials were previously stored; it is not a prerequisite for anonymous pulls. `docker login` may still be needed for authenticated operations such as pushing to a repository that requires authentication.
 
 ## Local Hostname
 
@@ -66,18 +63,12 @@ The goal is to allow normal image pulls to transparently use the local cache.
 
 Conceptually:
 
-```text
-docker pull alpine
-       │
-       ▼
-Local Docker Mirror
-       │
-       ▼
-Nexus
-       │
-       ├── Cache Hit → return image
-       │
-       └── Cache Miss → Docker Hub
+```mermaid
+flowchart TD
+    Pull["docker pull alpine"] --> LocalMirror["Local Docker Mirror"]
+    LocalMirror --> Nexus["Nexus"]
+    Nexus -->|"Cache Hit: return image"| Pull
+    Nexus -->|"Cache Miss"| DockerHub["Docker Hub"]
 ```
 
 ## Important
@@ -85,9 +76,13 @@ Nexus
 The registry should first be tested explicitly using:
 
 ```text
-docker.localhost
+docker.local
 ```
 
 before configuring it as a global Docker mirror.
 
 This prevents a broken local registry configuration from affecting all Docker pulls.
+
+## Nexus Prerequisites
+
+Repository provisioning enables anonymous pulls for each managed Docker repository. Nexus must also have **Global Anonymous Access** enabled, the **Docker Bearer Token Realm** active, and the anonymous user granted a repository read privilege such as `nx-repository-view-*-*-read`. Provisioning reports these global prerequisites but does not change them.

@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-HOSTNAME="docker.localhost"
+HOSTNAME="docker.local"
 IP="127.0.0.1"
 HOSTS_FILE="/etc/hosts"
 

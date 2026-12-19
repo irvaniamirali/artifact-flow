@@ -5,7 +5,7 @@
 Caddy provides the public local endpoint:
 
 ```text
-https://docker.localhost
+https://docker.local
 ```
 
 It hides the Nexus Docker connector port from Docker clients.
@@ -19,7 +19,7 @@ localhost:8082
 With Caddy:
 
 ```text
-docker.localhost
+docker.local
 ```
 
 ## Configuration
@@ -27,12 +27,14 @@ docker.localhost
 The Caddy configuration is intentionally minimal:
 
 ```caddyfile
-docker.localhost {
+docker.local {
     tls internal
 
-    reverse_proxy nexus:8082
+    reverse_proxy nexus:{env.DOCKER_HTTP_PORT}
 }
 ```
+
+`DOCKER_HTTP_PORT` is passed to the Caddy container by Compose and defaults to `8082`. Nexus must separately be configured with a Docker connector on that port.
 
 ## Network
 
@@ -57,7 +59,7 @@ tls internal
 Caddy generates a local certificate authority and uses it to issue a certificate for:
 
 ```text
-docker.localhost
+docker.local
 ```
 
 This allows the registry endpoint to use HTTPS without requiring a public domain.
@@ -88,25 +90,17 @@ for the administration UI.
 The Docker connector:
 
 ```text
-8082
+8082 by default
 ```
 
 is kept inside the Docker network.
 
 ## Final Request Flow
 
-```text
-https://docker.localhost
-        │
-        ▼
-      Caddy
-        │
-        ▼
-    nexus:8082
-        │
-        ▼
-   docker-proxy
-        │
-        ▼
-    Docker Hub
+```mermaid
+flowchart TD
+    PublicEndpoint["https://docker.local"] -->|"HTTPS"| Caddy["Caddy"]
+    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["nexus"]
+    Nexus --> DockerProxy["docker-proxy"]
+    DockerProxy --> DockerHub["Docker Hub"]
 ```
