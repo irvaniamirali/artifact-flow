@@ -1,4 +1,6 @@
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,7 @@ from src.provisioner.client import NexusError
 from src.provisioner.config import Config
 from src.provisioner.repositories import apt, docker, helm, npm, pypi
 from src.provisioner.provisioner import (
+    build_payload,
     docker_proxy_request_schema,
     docker_update_payload,
     ensure_anonymous_docker_pulls,
@@ -150,6 +153,45 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(payload["docker"]["v1Enabled"], False)
         self.assertIs(payload["docker"]["forceBasicAuth"], False)
 
+    def test_registry_docker_payloads_use_native_upstream_and_connector(self):
+        config = Config(self.env_file)
+        expected = {
+            "kubernetes": ("https://registry.k8s.io", 8083),
+            "ghcr": ("https://ghcr.io", 8084),
+            "gcr": ("https://gcr.io", 8085),
+            "quay": ("https://quay.io", 8086),
+        }
+        for ecosystem, (upstream, port) in expected.items():
+            with self.subTest(ecosystem=ecosystem):
+                payload = build_payload(ecosystem, config)
+                self.assertEqual(payload["proxy"]["remoteUrl"], upstream)
+                self.assertEqual(payload["dockerProxy"]["indexType"], "REGISTRY")
+                self.assertEqual(payload["dockerProxy"]["indexUrl"], upstream)
+                self.assertEqual(payload["docker"]["httpPort"], port)
+                self.assertFalse(payload["docker"]["forceBasicAuth"])
+
+    def test_registry_upstream_auth_requires_username_and_password(self):
+        config = Config(self.env_file)
+        config.values["GHCR_HTTP_AUTH_TYPE"] = "USERNAME"
+        config.values["GHCR_HTTP_USERNAME"] = "user"
+        with self.assertRaisesRegex(ValueError, "GHCR_HTTP_PASSWORD"):
+            build_payload("ghcr", config)
+
+    def test_registry_rejects_unsupported_index_type(self):
+        config = Config(self.env_file)
+        config.values["GCR_INDEX_TYPE"] = "OTHER"
+        with self.assertRaisesRegex(ValueError, "GCR_INDEX_TYPE"):
+            build_payload("gcr", config)
+
+    def test_validate_configuration_rejects_duplicate_docker_ports(self):
+        self.env_file.write_text(
+            "NEXUS_PASSWORD=test-password\n"
+            "KUBERNETES_HTTP_PORT=8082\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "KUBERNETES_HTTP_PORT conflicts with DOCKER_HTTP_PORT"):
+            validate_configuration(self.env_file)
+
     def test_format_payload_builders(self):
         config = Config(self.env_file)
         self.assertEqual(pypi.build_payload(config)["proxy"]["remoteUrl"], "https://pypi.org/")
@@ -184,6 +226,85 @@ class PayloadTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "DOCKER_REMOTE_URL"):
             validate_configuration(self.env_file)
+
+    def test_validate_configuration_rejects_invalid_base_domain(self):
+        self.env_file.write_text(
+            "NEXUS_PASSWORD=test-password\n"
+            "BASE_DOMAIN=https://artifact.local\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "BASE_DOMAIN must be a DNS hostname"):
+            validate_configuration(self.env_file)
+
+    def test_validate_configuration_rejects_invalid_caddy_repository_name(self):
+        self.env_file.write_text(
+            "NEXUS_PASSWORD=test-password\n"
+            "NPM_REPOSITORY_NAME=../outside\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "NPM_REPOSITORY_NAME must contain only"):
+            validate_configuration(self.env_file)
+
+    def test_setup_local_generates_hosts_from_custom_base_domain(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            hosts_file = Path(temp_dir) / "hosts"
+            hosts_file.write_text("", encoding="utf-8")
+            environment = {
+                **os.environ,
+                "BASE_DOMAIN": "mirror.example",
+                "HOSTS_FILE": str(hosts_file),
+            }
+            for _ in range(2):
+                subprocess.run(
+                    ["bash", "scripts/setup-local.sh"],
+                    cwd=repository_root,
+                    env=environment,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            hostnames = {line.split()[1] for line in hosts_file.read_text(encoding="utf-8").splitlines()}
+
+        self.assertEqual(
+            hostnames,
+            {
+                "docker.mirror.example",
+                "k8s.mirror.example",
+                "ghcr.mirror.example",
+                "gcr.mirror.example",
+                "quay.mirror.example",
+                "npm.mirror.example",
+                "pypi.mirror.example",
+            },
+        )
+
+    def test_caddy_routes_each_service_to_its_nexus_destination(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        caddyfile = (repository_root / "Caddyfile").read_text(encoding="utf-8")
+        docker_routes = {
+            "docker": "DOCKER_HTTP_PORT",
+            "k8s": "KUBERNETES_HTTP_PORT",
+            "ghcr": "GHCR_HTTP_PORT",
+            "gcr": "GCR_HTTP_PORT",
+            "quay": "QUAY_HTTP_PORT",
+        }
+        for subdomain, port in docker_routes.items():
+            site = f"{subdomain}.{{$BASE_DOMAIN}}"
+            import_line = f"import docker_registry nexus:{{env.{port}}}"
+            route_pattern = re.escape(site) + r"\s*\{\s*" + re.escape(import_line) + r"\s*\}"
+            with self.subTest(subdomain=subdomain):
+                self.assertRegex(caddyfile, route_pattern)
+
+        self.assertIn(
+            "@npm path /repository/{$NPM_REPOSITORY_NAME}",
+            caddyfile,
+        )
+        self.assertIn(
+            "@pypi path /repository/{$PYPI_REPOSITORY_NAME}",
+            caddyfile,
+        )
+        self.assertEqual(caddyfile.count("reverse_proxy nexus:8081"), 2)
 
     def test_existing_docker_update_preserves_settings_and_verifies_result(self):
         repository = existing_docker_repository()
@@ -344,6 +465,47 @@ class PayloadTests(unittest.TestCase):
             )
         )
         self.assertFalse(post_call.args[2]["docker"]["forceBasicAuth"])
+
+    def test_create_ghcr_repository_uses_docker_registry_configuration(self):
+        repository = existing_docker_repository(force_basic_auth=False)
+        repository["name"] = "ghcr-proxy"
+        repository["url"] = "http://nexus/repository/ghcr-proxy"
+        repository["proxy"]["remoteUrl"] = "https://ghcr.io"
+        client = Mock()
+        summaries = iter((
+            None,
+            {"name": "ghcr-proxy", "format": "docker", "type": "proxy"},
+        ))
+
+        def request(method, path, payload=None):
+            if path == "/service/rest/v1/repositories/ghcr-proxy":
+                return next(summaries)
+            if path == "/service/rest/v1/repositories/docker/proxy/ghcr-proxy":
+                return repository
+            if path == "/service/rest/v1/security/anonymous":
+                return {"enabled": False, "userId": "anonymous"}
+            if path == "/service/rest/v1/security/realms/active":
+                return []
+            return None
+
+        client.request.side_effect = request
+        with patch("src.provisioner.provisioner.NexusClient", return_value=client), patch(
+            "src.provisioner.provisioner.docker_proxy_request_schema",
+            return_value=(DOCKER_REQUEST_SCHEMA, DOCKER_COMPONENTS),
+        ):
+            result = provision("ghcr", self.env_file)
+
+        self.assertEqual(result, 0)
+        post_call = next(
+            call for call in client.request.call_args_list if call.args[:2] == (
+                "POST",
+                "/service/rest/v1/repositories/docker/proxy",
+            )
+        )
+        self.assertEqual(post_call.args[2]["name"], "ghcr-proxy")
+        self.assertEqual(post_call.args[2]["proxy"]["remoteUrl"], "https://ghcr.io")
+        self.assertEqual(post_call.args[2]["docker"]["httpPort"], 8084)
+        self.assertEqual(post_call.args[2]["dockerProxy"]["indexType"], "REGISTRY")
 
 
 if __name__ == "__main__":

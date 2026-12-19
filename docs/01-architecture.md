@@ -2,21 +2,20 @@
 
 ## Overview
 
-This project runs Sonatype Nexus Repository with Caddy as the public Docker endpoint and provides shared automation for Docker, PyPI, npm, Helm, Ubuntu APT, and Debian APT proxy repositories.
+This project runs Sonatype Nexus Repository with Caddy as the public endpoint for Docker Hub, Kubernetes, GHCR, GCR, Quay, npm, and PyPI. All seven Caddy endpoints are service subdomains under the configurable `BASE_DOMAIN`, which defaults to `artifact.local`.
 
-For Docker, clients connect through Caddy to the Nexus Docker connector. Nexus proxies upstream registries and caches downloaded artifacts. Other ecosystems connect directly to their respective Nexus repository URLs.
+Docker clients connect through a distinct Caddy hostname and Nexus Docker connector to the matching Docker proxy. npm and PyPI clients connect through their Caddy hostname and include the configured Nexus repository path in their URLs; Caddy proxies only those paths. Helm and APT clients continue to access Nexus directly.
 
 ```mermaid
 flowchart TD
     subgraph LocalHost["Local Host"]
-        DockerClient["Docker Client"] -->|"HTTPS"| DockerHost["docker.local"]
-        DockerHost --> Caddy["Caddy"]
-        Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["Nexus"]
-        Nexus --> DockerProxy["docker-proxy"]
-        DockerProxy --> LocalCache["Local Cache"]
+        Client["Docker / package client"] -->|"HTTPS, service subdomain"| Caddy["Caddy"]
+        Caddy -->|"Docker connector or Nexus :8081"| Nexus["Nexus"]
+        Nexus --> Proxy["Matching proxy repository"]
+        Proxy --> LocalCache["Local Cache"]
     end
-    Nexus -->|"Cache miss"| DockerHub["Docker Hub"]
-    DockerHub -->|"Upstream content"| Nexus
+    Nexus -->|"Cache miss"| Upstream["Docker / npm / PyPI upstream"]
+    Upstream -->|"Upstream content"| Nexus
 ```
 
 ## Request Flow
@@ -25,10 +24,10 @@ On the first pull:
 
 ```mermaid
 flowchart TD
-    Docker["Docker"] --> Caddy["Caddy"]
-    Caddy --> Nexus["Nexus"]
-    Nexus --> DockerHub["Docker Hub"]
-    DockerHub --> NexusCache["Nexus Cache"]
+    Client["Docker / package client"] --> Caddy["Service-specific Caddy hostname"]
+    Caddy --> Nexus["Matching Nexus repository"]
+    Nexus --> Upstream["Configured upstream"]
+    Upstream --> NexusCache["Nexus Cache"]
     NexusCache --> Docker
 ```
 
@@ -50,23 +49,27 @@ Nexus provides proxy repositories, artifact caching, persistent storage, registr
 
 Nexus exposes its Docker connector on an internal port.
 
-Using:
+Docker connector ports are internal:
 
 ```text
-docker.local:8082
+nexus:8082-8086
 ```
 
-would expose an implementation detail in every Docker command.
-
-Caddy removes the port from the public endpoint:
+Registry-specific hostnames hide all connector ports from Docker clients:
 
 ```text
-https://docker.local
+https://docker.artifact.local
+https://k8s.artifact.local
+https://ghcr.artifact.local
+https://gcr.artifact.local
+https://quay.artifact.local
+https://npm.artifact.local
+https://pypi.artifact.local
 ```
 
 Caddy also provides local HTTPS using its internal CA.
 
-The Docker connector is a Nexus repository setting. Caddy is a separate reverse proxy and does not create or configure that connector. The configured connector port is forwarded by Caddy and remains inside the Docker network.
+The Docker connector is a Nexus repository setting. Caddy is a separate reverse proxy and does not create or configure that connector. Each configured connector port is forwarded by Caddy and remains inside the Docker network. Defaults are 8082 for Docker Hub, and 8083-8086 for Kubernetes, GHCR, GCR, and Quay. npm and PyPI use Nexus port 8081, with Caddy adding their configured repository paths.
 
 ## Provisioner Architecture
 
@@ -85,7 +88,7 @@ Each script selects only one ecosystem. The provisioner loads centralized config
 
 HTTP Basic authentication is used for Nexus API access. Credentials are not included in logs or drift summaries.
 
-Repository-specific provisioning and client details are in the [repository documentation index](repositories/README.md).
+Repository-specific provisioning and client details are in the [repository documentation index](repositories/README.md). Each Docker proxy has an independent upstream URL, cache, connector, and local hostname; image paths following the hostname are passed through unchanged. npm and PyPI service hostnames route to their configured repository names.
 
 ## Minimalism
 

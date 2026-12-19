@@ -62,8 +62,8 @@ Docker proxy provisioning sets the repository's `docker.forceBasicAuth` property
 If Docker previously saved credentials for the registry, remove them and retry anonymously:
 
 ```bash
-docker logout docker.local
-docker pull docker.local/library/alpine:latest
+docker logout docker.artifact.local
+docker pull docker.artifact.local/library/alpine:latest
 ```
 
 `docker logout` is only necessary when credentials are already stored; it is not required for anonymous pulls. Do not use `docker login` as a workaround for missing anonymous permissions unless you intentionally want authenticated access.
@@ -98,6 +98,8 @@ AUTO_BLOCKED_UNAVAILABLE
 ```
 
 when the upstream registry is unreachable.
+
+For the Kubernetes, GHCR, GCR, and Quay endpoints, also verify that the repository's configured remote URL and dedicated Nexus connector match the hostname. Refer to the [registry guide](repositories/registries.md).
 
 ### Resolution
 
@@ -216,12 +218,12 @@ Inside a container, `localhost` refers to the container itself.
 
 ---
 
-## `docker.local` Does Not Resolve
+## Service Hostname Does Not Resolve
 
 Check:
 
 ```bash
-dscacheutil -q host -a name docker.local
+dscacheutil -q host -a name docker.artifact.local
 ```
 
 The expected address is:
@@ -236,7 +238,7 @@ Run:
 ./scripts/setup-local.sh
 ```
 
-The script adds the required `/etc/hosts` entry if necessary.
+The script adds all Docker, npm, and PyPI service hostnames for the configured `BASE_DOMAIN` to `/etc/hosts` if necessary. Check that the process environment and `.env` use the same domain as Compose.
 
 ---
 
@@ -256,9 +258,9 @@ The intended flow is:
 
 ```mermaid
 flowchart TD
-    Host["Host"] --> DockerEndpoint["docker.local:443"]
+    Host["Host"] --> DockerEndpoint["Registry hostname:443"]
     DockerEndpoint --> Caddy["Caddy"]
-    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["nexus"]
+    Caddy -->|"Matching internal connector"| Nexus["nexus"]
 ```
 
 Do not expose `8082:8082` on the host unless direct Nexus access is specifically required for debugging.
@@ -273,7 +275,7 @@ When troubleshooting, test the layers independently:
 flowchart TD
     Nexus["1. Nexus"] --> DockerProxy["2. Docker Proxy"]
     DockerProxy --> Caddy["3. Caddy"]
-    Caddy --> DockerHost["4. docker.local"]
+    Caddy --> DockerHost["4. Registry hostname"]
     DockerHost --> DockerClient["5. Docker Client"]
     DockerClient --> DockerMirror["6. Docker Mirror"]
 ```
@@ -284,4 +286,4 @@ A successful direct Nexus pull proves the repository works.
 
 A successful Caddy request proves the reverse proxy works.
 
-Only after both are confirmed should Docker's global mirror configuration be changed.
+Once Nexus and the corresponding Caddy endpoint are verified, use that service hostname in the client configuration. The Docker registry endpoints are explicit hostnames and do not require a daemon-wide mirror setting.

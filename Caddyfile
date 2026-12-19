@@ -1,5 +1,47 @@
-docker.local {
-    tls internal
+(docker_registry) {
+	tls internal
 
-    reverse_proxy nexus:{env.DOCKER_HTTP_PORT}
+	reverse_proxy {args[0]}
+}
+
+docker.{$BASE_DOMAIN} {
+	import docker_registry nexus:{env.DOCKER_HTTP_PORT}
+}
+
+k8s.{$BASE_DOMAIN} {
+	import docker_registry nexus:{env.KUBERNETES_HTTP_PORT}
+}
+
+ghcr.{$BASE_DOMAIN} {
+	import docker_registry nexus:{env.GHCR_HTTP_PORT}
+}
+
+gcr.{$BASE_DOMAIN} {
+	import docker_registry nexus:{env.GCR_HTTP_PORT}
+}
+
+quay.{$BASE_DOMAIN} {
+	import docker_registry nexus:{env.QUAY_HTTP_PORT}
+}
+
+npm.{$BASE_DOMAIN} {
+	tls internal
+
+	@npm path /repository/{$NPM_REPOSITORY_NAME} /repository/{$NPM_REPOSITORY_NAME}/ /repository/{$NPM_REPOSITORY_NAME}/*
+	handle @npm {
+		reverse_proxy nexus:8081
+	}
+
+	respond "Not Found" 404
+}
+
+pypi.{$BASE_DOMAIN} {
+	tls internal
+
+	@pypi path /repository/{$PYPI_REPOSITORY_NAME} /repository/{$PYPI_REPOSITORY_NAME}/ /repository/{$PYPI_REPOSITORY_NAME}/*
+	handle @pypi {
+		reverse_proxy nexus:8081
+	}
+
+	respond "Not Found" 404
 }

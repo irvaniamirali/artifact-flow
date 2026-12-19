@@ -24,13 +24,13 @@ Its administration interface is exposed on:
 localhost:8081
 ```
 
-The Docker repository connector uses:
+The Docker Hub repository connector uses:
 
 ```text
 8082 (default)
 ```
 
-The port is configurable as `DOCKER_HTTP_PORT`; Caddy forwards requests to the configured value. The connector is not exposed on the host by the default Compose configuration.
+The port is configurable as `DOCKER_HTTP_PORT`; Caddy forwards requests to the configured value. Additional Docker proxies use `KUBERNETES_HTTP_PORT`, `GHCR_HTTP_PORT`, `GCR_HTTP_PORT`, and `QUAY_HTTP_PORT` (defaults 8083-8086). These connectors are not exposed on the host by the default Compose configuration.
 
 ## Persistent Storage
 

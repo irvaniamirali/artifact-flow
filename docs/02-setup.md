@@ -17,13 +17,21 @@ git clone https://github.com/irvaniamirali/docker-registry-cache.git
 cd docker-registry-cache
 ```
 
-## Configure the Local Hostname
+## Configure the Local Service Domain
 
-The registry is exposed locally through:
+The default base domain is `artifact.local`; service hostnames are:
 
 ```text
-docker.local
+docker.artifact.local
+k8s.artifact.local
+ghcr.artifact.local
+gcr.artifact.local
+quay.artifact.local
+npm.artifact.local
+pypi.artifact.local
 ```
+
+Customize the shared domain by setting `BASE_DOMAIN` in `.env`, or exporting it when running the setup script and Docker Compose. For example, `BASE_DOMAIN=mirror.example ./scripts/setup-local.sh` and `BASE_DOMAIN=mirror.example docker compose up -d`. The Compose service hostnames and the hosts-file setup both use this value.
 
 Run the setup script:
 
@@ -31,13 +39,19 @@ Run the setup script:
 ./scripts/setup-local.sh
 ```
 
-The script configures the local hostname:
+The script configures all seven existing Caddy service hostnames:
 
 ```text
-127.0.0.1 docker.local
+127.0.0.1 docker.artifact.local
+127.0.0.1 k8s.artifact.local
+127.0.0.1 ghcr.artifact.local
+127.0.0.1 gcr.artifact.local
+127.0.0.1 quay.artifact.local
+127.0.0.1 npm.artifact.local
+127.0.0.1 pypi.artifact.local
 ```
 
-in the system hosts file if the entry does not already exist.
+in the system hosts file if each hostname does not already resolve through a matching entry.
 
 The script is idempotent and can safely be executed multiple times.
 
@@ -93,23 +107,31 @@ The Nexus administration interface is available at:
 http://localhost:8081
 ```
 
-The Docker Registry endpoint is intentionally not exposed directly on the host.
+The Docker Registry connectors are intentionally not exposed directly on the host.
 
-Docker clients access the registry through:
+Docker clients access the registry proxies through:
 
 ```text
-https://docker.local
+https://docker.artifact.local
+https://k8s.artifact.local
+https://ghcr.artifact.local
+https://gcr.artifact.local
+https://quay.artifact.local
+https://npm.artifact.local
+https://pypi.artifact.local
 ```
+
+Trust Caddy's local root CA in the Docker host if it is not already trusted; see [Docker client configuration](06-docker-client.md#trusting-the-local-caddy-ca).
 
 The final request flow is:
 
 ```mermaid
 flowchart TD
-    DockerClient["Docker Client"] -->|"HTTPS"| DockerHost["docker.local"]
+    DockerClient["Docker Client"] -->|"HTTPS"| DockerHost["Registry-specific hostname"]
     DockerHost --> Caddy["Caddy"]
-    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["Nexus"]
-    Nexus --> DockerProxy["docker-proxy"]
-    DockerProxy --> DockerHub["Docker Hub"]
+    Caddy -->|"Dedicated internal connector"| Nexus["Nexus"]
+    Nexus --> DockerProxy["Matching Docker proxy"]
+    DockerProxy --> Upstream["Matching registry"]
 ```
 
 Use the ecosystem-specific scripts to provision repositories after Nexus startup and onboarding. See the [repository documentation index](repositories/README.md) for commands and client configuration.
@@ -126,7 +148,7 @@ The volume contains:
 
 * Nexus configuration
 * Repository metadata
-* Cached Docker artifacts
+* Cached artifacts from all configured proxy repositories, including Docker images
 
 Removing the containers does not remove the volume.
 

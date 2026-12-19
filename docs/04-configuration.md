@@ -32,8 +32,20 @@ Copy `.env.example` to `.env`. Nexus variables and ecosystem variables are loade
 | `NEXUS_HTTP_ENABLE_COOKIES` | `false` | No | Enable outbound cookies |
 | `NEXUS_HTTP_USE_TRUST_STORE` | `false` | No | Use the Nexus truststore for upstream TLS |
 
-Every ecosystem supports `<PREFIX>_REPOSITORY_NAME`, `<PREFIX>_REMOTE_URL`, and `<PREFIX>_BLOB_STORE`. Docker uses `DOCKER_*`, PyPI `PYPI_*`, npm `NPM_*`, Helm `HELM_*`, Ubuntu `UBUNTU_*`, and Debian `DEBIAN_*`.
+Every ecosystem supports `<PREFIX>_REPOSITORY_NAME`, `<PREFIX>_REMOTE_URL`, and `<PREFIX>_BLOB_STORE`. Docker Hub uses `DOCKER_*`; the Kubernetes, GHCR, GCR, and Quay Docker proxies use `KUBERNETES_*`, `GHCR_*`, `GCR_*`, and `QUAY_*`; other prefixes are PyPI `PYPI_*`, npm `NPM_*`, Helm `HELM_*`, Ubuntu `UBUNTU_*`, and Debian `DEBIAN_*`.
 
-The defaults and additional format-specific settings are documented in the matching [repository guide](repositories/README.md), and `.env.example` is the authoritative list of settings read by the provisioner. In particular, Docker has connector, registry index, and optional upstream authentication settings; Ubuntu and Debian have distinct distribution and flat-layout options.
+## Local service hostnames
+
+| Variable | Default | Description |
+|---|---|---|
+| `BASE_DOMAIN` | `artifact.local` | Base domain used to build local Caddy service hostnames |
+
+`BASE_DOMAIN` defaults to `artifact.local`. Caddy composes service hostnames as `docker.<BASE_DOMAIN>`, `k8s.<BASE_DOMAIN>`, `ghcr.<BASE_DOMAIN>`, `gcr.<BASE_DOMAIN>`, `quay.<BASE_DOMAIN>`, `npm.<BASE_DOMAIN>`, and `pypi.<BASE_DOMAIN>`. Set `BASE_DOMAIN` in `.env` or in the process environment; no Caddyfile or script edit is needed. The value must be a DNS hostname without a scheme, port, or trailing dot.
+
+`./scripts/setup-local.sh` reads `BASE_DOMAIN` from the process environment first, then `.env`, and maps these hostnames to `127.0.0.1`. Docker Compose passes the same base domain and each Docker connector port to Caddy. Docker hostnames route to their configured Nexus connector (`DOCKER_HTTP_PORT`, `KUBERNETES_HTTP_PORT`, `GHCR_HTTP_PORT`, `GCR_HTTP_PORT`, `QUAY_HTTP_PORT`). npm and PyPI route to Nexus port 8081 and accept only their configured repository paths (`NPM_REPOSITORY_NAME` and `PYPI_REPOSITORY_NAME`); keep those paths in client URLs.
+
+Caddy provisions internal TLS certificates for the service hostnames. Docker and package clients must trust Caddy's local CA; see [client configuration](06-docker-client.md#trusting-the-local-caddy-ca). After changing `BASE_DOMAIN`, rerun the hosts setup script and recreate/reload Caddy so it obtains certificates for the updated hostnames.
+
+The defaults and additional format-specific settings are documented in the matching [repository guides](repositories/README.md), and `.env.example` is the authoritative list of settings read by the provisioner. Every Docker proxy has its own connector, registry index, and optional upstream HTTP username/password settings; Ubuntu and Debian have distinct distribution and flat-layout options. Do not assign the same connector port to multiple Docker proxies.
 
 `NEXUS_PASSWORD` and all credentials must remain in `.env`, which is excluded by `.gitignore`. Do not commit `.env`.

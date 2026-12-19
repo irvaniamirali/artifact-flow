@@ -39,14 +39,14 @@ See Sonatype's [Docker Authentication](https://help.sonatype.com/en/docker-authe
 Pull without logging in:
 
 ```bash
-docker pull docker.local/library/alpine:latest
+docker pull docker.artifact.local/library/alpine:latest
 ```
 
 If Docker previously saved credentials for this registry, remove them once before verifying anonymous behavior:
 
 ```bash
-docker logout docker.local
-docker pull docker.local/library/alpine:latest
+docker logout docker.artifact.local
+docker pull docker.artifact.local/library/alpine:latest
 ```
 
 `docker logout` is only needed when credentials are already stored; it is not a prerequisite for anonymous pulls. `docker login` may still be required for authenticated operations such as pushing to a repository that requires authentication.
@@ -66,7 +66,7 @@ Provision:
 ./scripts/docker.sh
 ```
 
-The Docker HTTP connector is inside Nexus and must be listening on `DOCKER_HTTP_PORT`. Caddy is a separate reverse proxy and is not a Nexus connector. Public Docker traffic uses `https://docker.local`; Caddy forwards to `nexus:<DOCKER_HTTP_PORT>`.
+The Docker HTTP connector is inside Nexus and must be listening on `DOCKER_HTTP_PORT`. Caddy is a separate reverse proxy and is not a Nexus connector. Public Docker traffic uses `https://docker.<BASE_DOMAIN>` (default `https://docker.artifact.local`); Caddy forwards to `nexus:<DOCKER_HTTP_PORT>`.
 
 ## Connector and Authentication
 

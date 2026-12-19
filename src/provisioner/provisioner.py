@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,17 +11,26 @@ from .client import NexusClient, NexusError
 from .config import Config
 from .repositories import REPOSITORIES
 from .repositories import apt
-from .repositories import docker, helm, npm, pypi
+from .repositories import docker
 
 
 FORMAT_TYPES = {
     "docker": ("docker", "proxy"),
+    "kubernetes": ("docker", "proxy"),
+    "ghcr": ("docker", "proxy"),
+    "gcr": ("docker", "proxy"),
+    "quay": ("docker", "proxy"),
     "pypi": ("pypi", "proxy"),
     "npm": ("npm", "proxy"),
     "helm": ("helm", "proxy"),
     "ubuntu": ("apt", "proxy"),
     "debian": ("apt", "proxy"),
 }
+DOCKER_ECOSYSTEMS = {"docker", "kubernetes", "ghcr", "gcr", "quay"}
+BASE_DOMAIN_PATTERN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
 
 
 def normalize(value: Any) -> Any:
@@ -50,9 +60,10 @@ def find_drift(existing: dict[str, Any], desired: dict[str, Any]) -> list[str]:
 
 
 def build_payload(ecosystem: str, config: Config) -> dict[str, Any]:
-    if ecosystem in {"docker", "pypi", "npm", "helm"}:
-        modules = {"docker": docker, "pypi": pypi, "npm": npm, "helm": helm}
-        return modules[ecosystem].build_payload(config)
+    if ecosystem in DOCKER_ECOSYSTEMS:
+        return docker.build_payload(config, ecosystem.upper())
+    if ecosystem in {"pypi", "npm", "helm"}:
+        return REPOSITORIES[ecosystem].build_payload(config)
     return apt.build_payload(config, ecosystem)
 
 
@@ -296,13 +307,19 @@ def repository_payload_name(ecosystem: str, config: Config) -> str:
 
 def validate_configuration(env_file: Path | None = None) -> int:
     config = Config(env_file)
+    if not BASE_DOMAIN_PATTERN.fullmatch(config.get("BASE_DOMAIN")):
+        raise ValueError("BASE_DOMAIN must be a DNS hostname without a scheme, port, or trailing dot")
+    for key in ("NPM_REPOSITORY_NAME", "PYPI_REPOSITORY_NAME"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", config.get(key)):
+            raise ValueError(f"{key} must contain only letters, numbers, dots, underscores, and hyphens")
     required = ["NEXUS_URL", "NEXUS_USERNAME", "NEXUS_PASSWORD"]
-    modules = {"docker": docker, "pypi": pypi, "npm": npm, "helm": helm}
     for ecosystem in FORMAT_TYPES:
         if ecosystem in {"ubuntu", "debian"}:
             required.extend(apt.required_keys(ecosystem))
+        elif ecosystem in DOCKER_ECOSYSTEMS:
+            required.extend(docker.required_keys(ecosystem.upper()))
         else:
-            required.extend(modules[ecosystem].required_keys())
+            required.extend(REPOSITORIES[ecosystem].required_keys())
     config.require(required)
 
     url_keys = ["NEXUS_URL"] + [
@@ -323,9 +340,6 @@ def validate_configuration(env_file: Path | None = None) -> int:
         "NEXUS_HTTP_ENABLE_CIRCULAR_REDIRECTS",
         "NEXUS_HTTP_ENABLE_COOKIES",
         "NEXUS_HTTP_USE_TRUST_STORE",
-        "DOCKER_V1_ENABLED",
-        "DOCKER_PRESERVE_ENCODED_CHARACTERS",
-        "DOCKER_HTTP_PREEMPTIVE",
         "UBUNTU_ENFORCE_DISTRIBUTION",
         "UBUNTU_FLAT",
         "DEBIAN_ENFORCE_DISTRIBUTION",
@@ -333,6 +347,12 @@ def validate_configuration(env_file: Path | None = None) -> int:
     )
     for key in boolean_keys:
         config.boolean(key)
+    for ecosystem in FORMAT_TYPES:
+        if ecosystem not in DOCKER_ECOSYSTEMS:
+            continue
+        prefix = ecosystem.upper()
+        for suffix in ("V1_ENABLED", "PRESERVE_ENCODED_CHARACTERS", "HTTP_PREEMPTIVE"):
+            config.boolean(f"{prefix}_{suffix}")
 
     integer_keys = (
         "NEXUS_TIMEOUT_SECONDS",
@@ -341,7 +361,6 @@ def validate_configuration(env_file: Path | None = None) -> int:
         "NEXUS_NEGATIVE_CACHE_TTL",
         "NEXUS_HTTP_RETRIES",
         "NEXUS_HTTP_TIMEOUT",
-        "DOCKER_HTTP_PORT",
     )
     for key in integer_keys:
         config.integer(key)
@@ -351,14 +370,28 @@ def validate_configuration(env_file: Path | None = None) -> int:
         raise ValueError("NEXUS_HTTP_RETRIES must be between 0 and 10")
     if not 1 <= config.integer("NEXUS_HTTP_TIMEOUT") <= 3600:
         raise ValueError("NEXUS_HTTP_TIMEOUT must be between 1 and 3600")
-    for key in ("DOCKER_HTTP_PORT", "DOCKER_HTTPS_PORT"):
-        value = config.get(key)
-        if value and not 1 <= int(value) <= 65535:
-            raise ValueError(f"{key} must be between 1 and 65535")
+    docker_ports: dict[int, str] = {}
+    for ecosystem in FORMAT_TYPES:
+        if ecosystem not in DOCKER_ECOSYSTEMS:
+            continue
+        prefix = ecosystem.upper()
+        for suffix in ("HTTP_PORT", "HTTPS_PORT"):
+            key = f"{prefix}_{suffix}"
+            value = config.get(key)
+            if not value:
+                continue
+            port = config.integer(key)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"{key} must be between 1 and 65535")
+            if port in docker_ports:
+                raise ValueError(
+                    f"{key} conflicts with {docker_ports[port]}; Docker connector ports must be unique"
+                )
+            docker_ports[port] = key
 
     for ecosystem in FORMAT_TYPES:
         build_payload(ecosystem, config)
-    print("Configuration is valid for all six repositories; no Nexus API request was made.")
+    print(f"Configuration is valid for all {len(FORMAT_TYPES)} repositories; no Nexus API request was made.")
     return 0
 
 
@@ -367,10 +400,13 @@ def provision(ecosystem: str, env_file: Path | None = None) -> int:
         raise ValueError(f"Unsupported ecosystem: {ecosystem}")
     config = Config(env_file)
     expected_format, expected_type = FORMAT_TYPES[ecosystem]
-    required = (("NEXUS_PASSWORD", "NEXUS_USERNAME", "NEXUS_URL") +
-                (apt.required_keys(ecosystem) if ecosystem in {"ubuntu", "debian"} else
-                 {"docker": docker.required_keys, "pypi": pypi.required_keys,
-                  "npm": npm.required_keys, "helm": helm.required_keys}[ecosystem]()))
+    if ecosystem in {"ubuntu", "debian"}:
+        ecosystem_required = apt.required_keys(ecosystem)
+    elif ecosystem in DOCKER_ECOSYSTEMS:
+        ecosystem_required = docker.required_keys(ecosystem.upper())
+    else:
+        ecosystem_required = REPOSITORIES[ecosystem].required_keys()
+    required = ("NEXUS_PASSWORD", "NEXUS_USERNAME", "NEXUS_URL") + ecosystem_required
     config.require(required)
 
     client = NexusClient(
@@ -381,7 +417,7 @@ def provision(ecosystem: str, env_file: Path | None = None) -> int:
         config.integer("NEXUS_TIMEOUT_SECONDS"),
     )
     docker_schema: tuple[dict[str, Any], dict[str, Any]] | None = None
-    if ecosystem == "docker":
+    if ecosystem in DOCKER_ECOSYSTEMS:
         docker_schema = docker_proxy_request_schema(client)
 
     name = repository_payload_name(ecosystem, config)
@@ -392,7 +428,7 @@ def provision(ecosystem: str, env_file: Path | None = None) -> int:
         try:
             client.request("POST", f"/service/rest/v1/repositories/{expected_format}/{expected_type}", desired)
         except NexusError as exc:
-            if ecosystem == "docker":
+            if ecosystem in DOCKER_ECOSYSTEMS:
                 raise NexusError(
                     f"Could not create Docker proxy '{name}' with anonymous pulls enabled "
                     f"(docker.forceBasicAuth=false). Verify repository creation permissions and API compatibility. "
@@ -407,7 +443,7 @@ def provision(ecosystem: str, env_file: Path | None = None) -> int:
                 f"Repository '{name}' has unexpected format/type after creation: "
                 f"{created.get('format')}/{created.get('type')}"
             )
-        if ecosystem == "docker":
+        if ecosystem in DOCKER_ECOSYSTEMS:
             docker_path = f"/service/rest/v1/repositories/docker/proxy/{quote(name, safe='')}"
             docker_created = client.request("GET", docker_path)
             verify_anonymous_docker_pulls(docker_created, name)
@@ -424,7 +460,7 @@ def provision(ecosystem: str, env_file: Path | None = None) -> int:
             f"{existing_summary.get('format')}/{existing_summary.get('type')}; expected {expected_format}/{expected_type}"
         )
 
-    if ecosystem == "docker":
+    if ecosystem in DOCKER_ECOSYSTEMS:
         if docker_schema is None:
             raise NexusError("Docker repository API schema was not initialized.")
         docker_path = f"/service/rest/v1/repositories/docker/proxy/{quote(name, safe='')}"

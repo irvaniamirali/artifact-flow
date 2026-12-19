@@ -2,105 +2,67 @@
 
 ## Purpose
 
-Caddy provides the public local endpoint:
+Caddy provides HTTPS service endpoints under the configurable `BASE_DOMAIN`, which defaults to `artifact.local`:
 
-```text
-https://docker.local
-```
+| Service | Default hostname | Nexus destination |
+|---|---|---|
+| Docker Hub | `docker.artifact.local` | Docker connector, port 8082 |
+| Kubernetes registry | `k8s.artifact.local` | Docker connector, port 8083 |
+| GitHub Container Registry | `ghcr.artifact.local` | Docker connector, port 8084 |
+| Google Container Registry | `gcr.artifact.local` | Docker connector, port 8085 |
+| Quay | `quay.artifact.local` | Docker connector, port 8086 |
+| npm | `npm.artifact.local` | Nexus HTTP port 8081, `NPM_REPOSITORY_NAME` path |
+| PyPI | `pypi.artifact.local` | Nexus HTTP port 8081, `PYPI_REPOSITORY_NAME` path |
 
-It hides the Nexus Docker connector port from Docker clients.
+No separate web dashboard is implemented, so Caddy does not configure a `console` endpoint.
 
-Without Caddy:
+## Configuration and Routing
 
-```text
-localhost:8082
-```
-
-With Caddy:
-
-```text
-docker.local
-```
-
-## Configuration
-
-The Caddy configuration is intentionally minimal:
+Caddyfile uses the `{$BASE_DOMAIN}` environment substitution, supplied by Compose. A shared snippet avoids duplicating the TLS and Docker proxy configuration:
 
 ```caddyfile
-docker.local {
+(docker_registry) {
     tls internal
+    reverse_proxy {args[0]}
+}
 
-    reverse_proxy nexus:{env.DOCKER_HTTP_PORT}
+docker.{$BASE_DOMAIN} {
+    import docker_registry nexus:{env.DOCKER_HTTP_PORT}
+}
+
+k8s.{$BASE_DOMAIN} {
+    import docker_registry nexus:{env.KUBERNETES_HTTP_PORT}
 }
 ```
 
-`DOCKER_HTTP_PORT` is passed to the Caddy container by Compose and defaults to `8082`. Nexus must separately be configured with a Docker connector on that port.
+The GHCR, GCR, and Quay sites use the same snippet with their corresponding `*_HTTP_PORT` environment variable. Docker connectors default to ports 8082-8086 and remain internal to the Compose network.
 
-## Network
-
-Caddy and Nexus share a dedicated Docker network.
-
-Caddy connects to Nexus using the container name:
-
-```text
-nexus:8082
-```
-
-The host does not need direct access to Nexus port 8082.
-
-## HTTPS
-
-The configuration uses:
+npm and PyPI share Nexus's HTTP listener but are restricted to their respective configured repository paths:
 
 ```caddyfile
-tls internal
+npm.{$BASE_DOMAIN} {
+    tls internal
+    @npm path /repository/{$NPM_REPOSITORY_NAME} /repository/{$NPM_REPOSITORY_NAME}/*
+    handle @npm {
+        reverse_proxy nexus:8081
+    }
+    respond "Not Found" 404
+}
+
+pypi.{$BASE_DOMAIN} {
+    tls internal
+    @pypi path /repository/{$PYPI_REPOSITORY_NAME} /repository/{$PYPI_REPOSITORY_NAME}/*
+    handle @pypi {
+        reverse_proxy nexus:8081
+    }
+    respond "Not Found" 404
+}
 ```
 
-Caddy generates a local certificate authority and uses it to issue a certificate for:
+Compose passes `BASE_DOMAIN`, all Docker connector ports, and the NPM/PyPI repository names to Caddy. Change `BASE_DOMAIN` in `.env` or the process environment; Caddy hostnames and the local hosts-file setup then use that value without editing the Caddyfile. Package clients include their Nexus repository path in the URL; Caddy only proxies the configured NPM/PyPI repository paths and returns 404 for other paths on those hosts.
 
-```text
-docker.local
-```
+## Network and TLS
 
-This allows the registry endpoint to use HTTPS without requiring a public domain.
+Caddy and Nexus share a dedicated Docker network. Caddy publishes ports 80 and 443; Nexus publishes only its administration/API port 8081. The Docker connector ports are not published on the host.
 
-## Why HTTPS?
-
-Docker registries are designed to operate over HTTPS.
-
-Using HTTPS also avoids building the project around Docker's insecure-registry configuration.
-
-## Ports
-
-Caddy exposes:
-
-```text
-80
-443
-```
-
-Nexus exposes only:
-
-```text
-8081
-```
-
-for the administration UI.
-
-The Docker connector:
-
-```text
-8082 by default
-```
-
-is kept inside the Docker network.
-
-## Final Request Flow
-
-```mermaid
-flowchart TD
-    PublicEndpoint["https://docker.local"] -->|"HTTPS"| Caddy["Caddy"]
-    Caddy -->|"HTTP :DOCKER_HTTP_PORT (default 8082)"| Nexus["nexus"]
-    Nexus --> DockerProxy["docker-proxy"]
-    DockerProxy --> DockerHub["Docker Hub"]
-```
+Each site uses `tls internal`. Caddy issues local certificates for the configured hostnames. Run `./scripts/setup-local.sh` to map the service hostnames to `127.0.0.1`, and trust Caddy's local root CA in the Docker/package client host as described in [Docker client setup](06-docker-client.md#trusting-the-local-caddy-ca). After changing `BASE_DOMAIN`, rerun the host setup and recreate Caddy so it loads the new hostnames and certificates.
